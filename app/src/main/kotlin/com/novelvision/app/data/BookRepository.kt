@@ -78,7 +78,8 @@ class BookRepository(
                 source = source,
                 cardCount = ready.cards.size,
                 sceneCount = ready.scenes.size,
-                seed = hash.take(7).toLong(16) // small positive int: safe for any API seed field,
+                // Small positive number: safe for any API seed field.
+                seed = hash.take(7).toLong(16),,
                 addedAt = System.currentTimeMillis()
             )
         )
