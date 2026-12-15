@@ -1,0 +1,76 @@
+name: Android build
+
+# Pull requests run on their own trigger; pushing to a PR branch does not start a second run.
+# Two parallel runs downloading the same large jars got rate limited (429) by Maven Central.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      # Large test-only jars come from Maven Central, which sometimes answers 429. Fetch them
+      # first with a few spaced retries so a rate limit does not fail the build.
+      - name: Fetch dependencies
+        shell: bash
+        run: |
+          for i in 1 2 3 4; do
+            ./gradlew :app:copyRobolectricJars :app:dependencies --configuration debugUnitTestRuntimeClasspath -q > /dev/null && exit 0
+            echo "Dependency download failed (try $i), waiting before retry"; sleep $((i * 30))
+          done
+          exit 1
+
+      - name: Build and test
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace --console=plain 2>&1 | tee build.log
+
+      # Puts compile errors and failing tests on the check run, so they can be read without the log.
+      - name: Report errors
+        if: failure()
+        shell: bash
+        run: |
+          {
+            grep -E "^e: |^w: .*(deprecat)|error:|FAILED|What went wrong|Could not|> Task .*FAILED|AssertionError|Exception" build.log | grep -v "^w:" | head -150
+            for f in $(ls app/build/test-results/testDebugUnitTest/*.xml core/build/test-results/test/*.xml 2>/dev/null); do
+              grep -l "<failure" "$f" >/dev/null && grep -A2 "<failure" "$f" | head -6
+            done
+            ls app/build/reports/lint-results-debug.txt >/dev/null 2>&1 && grep -B1 -A2 "Error:" app/build/reports/lint-results-debug.txt | head -60
+          } > errors.txt || true
+          msg=$(sed -e 's/%/%25/g' errors.txt | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Build failed::${msg}"
+
+      - uses: actions/upload-artifact@v5
+        if: success()
+        with:
+          name: novelvision-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: reports
+          path: |
+            build.log
+            app/build/reports/
+            core/build/reports/
+          retention-days: 7

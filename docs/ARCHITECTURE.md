@@ -1,147 +1,59 @@
 # NovelVision: Architecture
 
-## 1. Read this first (problems in the brief)
+## 1. The product in one line
 
-- **Requirement 2 has a contradiction.**
-  - To pull "environment, characters, mood" out of text, something has to read the text.
-  - If a cloud model reads it, you have sent the book text to the cloud.
-  - Fix: run the reading step ON THE PHONE. Cloud only receives a short scene description (about 60 tokens), never book text.
-- **On-device AI is not available everywhere.**
-  - Gemini Nano (AICore / ML Kit GenAI) only runs on some newer phones.
-  - You need a fallback: a simple rule-based extractor (name detection, keyword lists for places and moods). Lower quality, but works on every device.
-  - Decide early what quality you accept on the fallback. This is a product risk, not a coding detail.
-- **Cost control matters more than caching.**
-  - Do not make an image per paragraph. Make one per SCENE (a group of paragraphs).
-  - Add a per-book cap and a "generate ahead" limit. Without these, a fast scroller burns your budget.
-- **Legal risk.** Pictures of characters from copyrighted novels, sold as a product, is a grey area. Get advice before launch.
-- **"Only a short description leaves the phone" needs a technical guard, not a promise.**
-  - A small on-device model will sometimes copy sentences from the book into its output.
-  - Force structured output with hard length caps per field (environment, mood, characters).
-  - Before any request: check the prompt for long word sequences (for example 6+ words in a row) that also appear in the source scene. If found, drop that field or fall back to the rule-based result.
-  - Log only counts of blocked prompts, never the text.
-- **Android Auto Backup can upload the book and the DB to the user's Google Drive.** That breaks "never uploaded". Exclude the DB, book copies and image folders in `backup_rules.xml` / `data_extraction_rules.xml`, or set `allowBackup=false`.
-- **Parsers must cap paragraph size.** Many TXT files use single newlines or no blank lines. One giant "paragraph" in one LazyColumn row will stutter. Split on single newlines, then on sentence ends above about 1,500 characters.
-- **EPUB limits to plan for:** DRM-encrypted files cannot be parsed (show a clear error), zip-bomb and path-traversal checks on entries, EPUB2 vs EPUB3 navigation, and ignoring embedded images and fixed-layout books in v1.
-- **Start with ONE Gradle module.** Use packages to keep the layers apart. Split into modules only when build time hurts. Splitting on day one slows you down for no gain.
+A book becomes a vertical feed of short cards (60 to 120 words). Each scene (about 1,000 words) gets one AI picture, shown with a slow zoom and pan. Built for adults used to short-video apps who find plain-text books too much effort.
 
-## 2. Layers
+## 2. Hard rules
 
-- **Domain** (pure Kotlin, no Android imports): models, repository interfaces, use cases.
-- **Data**: Room, file parsers, AI clients, file storage, repository implementations.
-- **Presentation**: Compose screens + ViewModels. Talks only to use cases.
-- Dependency direction: Presentation -> Domain <- Data. Domain knows nothing about the others.
+- **Book text never leaves the phone.** Parsing, card building, scene planning and scene description all run on the device. The picture service receives only a short prompt.
+- **Prompts never name characters and never copy the book.** `PromptBuilder` uses looks text, not names. `VerbatimGuard` drops any field that shares 6 or more words in a row with the scene text, and refuses the whole prompt if it still does.
+- **Pictures are private to the user.** No shared cache across users for uploaded books (copyright: sharing would be distribution of a derivative). Reuse is only inside one book on one phone.
+- **Only DRM-free files.** DRM is detected (`META-INF/encryption.xml` with anything other than font obfuscation, or `rights.xml`) and refused with a clear message.
+- **No backup.** `allowBackup=false` and data extraction rules exclude everything.
+- **Every paid call goes through `IllustrationScheduler.decide`** (API key, Wi-Fi rule, per-book cap, daily cap, look-ahead, max 3 tries).
+- **Nobody pays twice for one picture.** `SceneImageDao.claim` runs find / reuse / claim in one transaction; only PENDING or FAILED rows can be claimed; only GENERATING rows can be finished.
 
-## 3. Project tree
+## 3. Modules
 
 ```
-NovelVision/
-├── app/
-│   ├── NovelVisionApp.kt              (Application, Hilt entry)
-│   ├── MainActivity.kt
-│   └── navigation/AppNavHost.kt
-│
-├── core/
-│   ├── common/
-│   │   ├── DispatcherProvider.kt
-│   │   ├── AppResult.kt
-│   │   └── ParagraphHasher.kt         (normalize text, SHA-256, per-book unique anchor keys)
-│   └── designsystem/                  (theme, typography, reader fonts)
-│
-├── domain/
-│   ├── model/
-│   │   ├── Book.kt
-│   │   ├── Paragraph.kt
-│   │   ├── SceneDescriptor.kt         (environment, mood, characters, time of day)
-│   │   ├── CharacterProfile.kt
-│   │   └── IllustrationState.kt       (ReadingCanvas.kt has its own UI-level one: keep one name, map between them)
-│   ├── repository/
-│   │   ├── BookRepository.kt
-│   │   ├── SceneRepository.kt
-│   │   ├── IllustrationRepository.kt
-│   │   └── CharacterRepository.kt
-│   ├── ai/
-│   │   ├── SceneExtractor.kt          (interface: text chunk -> SceneDescriptor)
-│   │   ├── PromptBuilder.kt           (SceneDescriptor + style -> image prompt)
-│   │   └── ImageGenerator.kt          (interface: prompt -> image bytes)
-│   └── usecase/
-│       ├── ImportBookUseCase.kt
-│       ├── ObserveReaderItemsUseCase.kt
-│       ├── RequestIllustrationsUseCase.kt   (look-ahead scheduling)
-│       └── SaveReadingProgressUseCase.kt
-│
-├── data/
-│   ├── local/
-│   │   ├── db/                        (NovelVisionDb.kt: entities, DAOs)
-│   │   └── files/ImageFileStore.kt    (writes PNG/WebP to app-private storage, returns URI)
-│   ├── parser/
-│   │   ├── BookParser.kt              (interface)
-│   │   ├── EpubParser.kt              (zip + OPF spine + XHTML -> paragraphs)
-│   │   ├── TxtParser.kt               (charset detect + blank-line split)
-│   │   └── ChapterCache.kt            (parsed chapters saved as files, so scrolling never re-parses EPUB)
-│   ├── ai/
-│   │   ├── OnDeviceSceneExtractor.kt  (Gemini Nano / MediaPipe LLM)
-│   │   ├── RuleBasedSceneExtractor.kt (fallback)
-│   │   ├── RemoteImageGenerator.kt    (Retrofit/Ktor client, gets prompt ONLY)
-│   │   └── dto/
-│   ├── repository/                    (implementations of domain interfaces)
-│   └── di/DataModule.kt
-│
-├── feature/
-│   ├── library/   (LibraryScreen, LibraryViewModel)
-│   ├── reader/
-│   │   ├── ReaderScreen.kt
-│   │   ├── ReaderViewModel.kt
-│   │   ├── ReadingCanvasView.kt       (the lazy list)
-│   │   ├── IllustrationSlot.kt
-│   │   └── ReaderUiState.kt
-│   ├── characters/ (avatar gallery)
-│   └── settings/   (image style, daily cap, Wi-Fi only)
-│
-└── work/
-    └── IllustrationWorker.kt          (WorkManager: generate, download, save, update DB)
+core/   plain Kotlin, no Android. All logic, all unit tests.
+  parser/    TxtParser, EpubParser, BookImporter, Paragraphs (giant paragraph split, scene breaks)
+  cards/     CardBuilder: paragraphs -> swipe cards
+  scenes/    ScenePlanner: cards -> scenes (one picture each)
+  extract/   CharacterIndex (cast + looks), RuleBasedSceneExtractor (place, light, weather, mood, people, things)
+  prompt/    PromptBuilder, VerbatimGuard, ImageStyle
+  spend/     IllustrationScheduler (the money gate)
+  image/     ImageGenerator interface, FalImageGenerator (FLUX.2 pro), FalPricing
+  catalog/   GutendexCatalog (public domain books)
+  pace/      ReadingPace (autoplay time, minutes left)
+  pipeline/  PreparedBook (everything derived from one book), IllustrationService (one scene -> one picture)
+
+app/    Android: Compose UI, Room, WorkManager, DataStore, Coil
+  data/      Room DB, BookRepository, BookFiles, SettingsRepository, RoomIllustrationStore
+  work/      IllustrationWorker + IllustrationQueue
+  ui/        library, discover (free classics), reader (Story Cards), characters, settings
 ```
+
+One Android module is enough for now. Split only when build time hurts.
 
 ## 4. Data flow
 
-1. **Import**
-   - User picks an EPUB/TXT (Storage Access Framework).
-   - Parser splits into chapters and paragraphs.
-   - Each paragraph gets a SHA-256 of its normalized text. Only hashes + position go into Room, not the text itself.
-   - Text hashes repeat ("He nodded.", "***"). So a second step builds `anchorKey` = text hash, plus `#1`, `#2`... for repeats (`ParagraphHasher.anchorKeys`, run over the whole book). `anchorKey` is what every cache table and every LazyColumn key uses.
-   - Scene boundaries are marked (paragraph flag `isSceneAnchor`) using simple rules: chapter start, "***" breaks, big jumps in place or time words.
-2. **Reading**
-   - `ReadingCanvasView` shows paragraphs and reserved image slots at each scene anchor.
-   - Slot size is fixed from the start. This is what keeps scrolling smooth (see ReadingCanvas.kt).
-3. **Look-ahead**
-   - When the visible range changes, the ViewModel asks for slots up to N items ahead.
-4. **Per scene**
-   - Check `cached_images` by (bookId, anchorHash, style). If READY: show it. If not:
-   - Run `SceneExtractor` ON DEVICE on the scene text -> `SceneDescriptor`.
-   - Build prompt from descriptor. Hash the prompt. If another book/scene already has a READY image with the same prompt hash, reuse it.
-   - Otherwise claim the row (atomic insert, so two workers can never pay twice), send ONLY the prompt to the image API, save file, mark READY.
-5. **Characters**
-   - Names found in descriptors create `character_profiles`.
-   - First appearance triggers one avatar generation. Later scenes reuse the avatar seed and appearance text so faces stay consistent.
+1. **Import**: bytes -> `BookImporter` -> `Book` (chapters, paragraphs). The original file is copied to `filesDir/books/<sha256>.<ext>`. Only metadata goes into Room.
+2. **Prepare**: `PreparedBook.from(book)` builds cards, scenes and the cast. It is deterministic, so card indexes are stable reading positions and scene indexes are stable cache keys. It is rebuilt from the file on each app start (fast) and kept in a small in-memory cache.
+3. **Read**: `VerticalPager`, one card per page. The picture area has a fixed share of the screen, so text never jumps when a picture arrives. Position is saved when a swipe settles.
+4. **Pictures**: entering a new scene enqueues `IllustrationWorker` (unique per book, `APPEND_OR_REPLACE`). The worker re-reads the position each round, asks the scheduler what to make, and calls `IllustrationService` per scene.
+5. **Per scene**: describe scene on device -> build prompt (style + setting + time + weather + looks + objects + mood) -> claim the row -> call fal.ai with `sync_mode` -> write the JPEG atomically to `filesDir/images/<bookId>/` -> mark READY with its cost.
 
-## 5. Rules that prevent bugs
+## 5. Cost model
 
-- **Cache key is (bookId, anchorKey, styleId)**, not paragraph index and not the bare text hash. The index changes if the parser changes. The bare hash collides on repeated paragraphs, which breaks the unique indexes and crashes LazyColumn on duplicate keys. (In the code the column is still named `anchorHash`.)
-- **Insert and claim in one step.** A unique index + `INSERT IGNORE` means only one caller wins. The whole find / reuse / claim flow runs in one Room transaction (`CachedImageDao.claimForGeneration`). Finishing a row (`markReady`, `markFailed`) only works on rows in GENERATING, so a late worker cannot overwrite someone else's result.
-- **Image files can be shared between books** (prompt-hash reuse). Never delete a file by hand. Use `BookDeleter`: it returns only files no other book uses, and you delete them after the transaction commits. If a file goes missing, reset every row that points at it (`resetRowsForMissingFile`), not just one. Store images in `filesDir`, not `cacheDir`, or the system will delete paid images.
-- **Avatars use the same claim pattern** (`claimAvatar`), otherwise two scenes that introduce the same character can pay for two avatars.
-- **No destructive migrations.** The DB is the only link between paid images and scenes. Write real migrations and commit the exported schema JSON.
-- **Spend caps are checked against the DB** (`observeSpend` per book, `spendSince` per day) before every claim, not after.
-- **Do not trigger generation while the user is flinging.** The reader reports the visible range only after scrolling settles (300 ms), then look-ahead applies.
-- **Reset stuck rows on app start** (GENERATING -> PENDING). Process death mid-generation is normal.
-- **Store the READY file path in Room, the file itself in app-private storage.** If the file is missing at read time, reset every row pointing at it to PENDING and regenerate.
-- **Save reading position as paragraph index + pixel offset**, never as list item index. Item indexes shift when slots appear.
-- **Never log book text or send it in crash reports.**
+- 576x1024 is 0.56 megapixel, inside fal's first-megapixel price ($0.03 for FLUX.2 pro, checked 2026-12-14).
+- `ScenePlanner` defaults to 1,000 words per picture, plus a new picture at every chapter and explicit scene break. Alice in Wonderland (26,000 words, 12 chapters) gives 24 to 40 pictures.
+- A 90,000-word novel is about 90 pictures, about $2.70 per reader at list price. Getting to $1 to $2 needs a cheaper model (FLUX.2 klein) or fewer pictures. Pictures per reader are not shared (copyright rule), except possibly for public domain books via a future server.
 
-## 6. Suggested stack
+## 6. Known gaps
 
-- Kotlin, Jetpack Compose (Material 3), Coroutines + Flow
-- Hilt for injection
-- Room (with KSP), WorkManager
-- Coil 3 for image display
-- Retrofit or Ktor for the image API
-- Voice: out of scope here. Plan a `NarrationEngine` interface in domain so you can swap Android TTS for a cloud voice later.
+- Scene descriptions are keyword-based. They describe place, light and mood well, actions not at all. An on-device model can replace `RuleBasedSceneExtractor` behind `SceneExtractor`.
+- Character faces are not locked. Looks text and a per-book seed help. Reference pictures (FLUX.2 edit endpoint, already supported by `FalImageGenerator`) would help more at about +50% cost.
+- The fal.ai key lives on the phone. A launch needs a server that holds the key and meters usage.
+- Room is at schema version 1 with exported schemas in `app/schemas`. After the first release every change needs a real migration. Never use destructive migration: the DB links paid pictures to scenes.
