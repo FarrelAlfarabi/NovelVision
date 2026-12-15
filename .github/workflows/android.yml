@@ -1,9 +1,12 @@
 name: Android build
 
+# Pull requests run on their own trigger; pushing to a PR branch does not start a second run.
+# Two parallel runs downloading the same large jars got rate limited (429) by Maven Central.
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: android-${{ github.ref }}
@@ -22,6 +25,17 @@ jobs:
           java-version: "17"
 
       - uses: gradle/actions/setup-gradle@v5
+
+      # Large test-only jars come from Maven Central, which sometimes answers 429. Fetch them
+      # first with a few spaced retries so a rate limit does not fail the build.
+      - name: Fetch dependencies
+        shell: bash
+        run: |
+          for i in 1 2 3 4; do
+            ./gradlew :app:copyRobolectricJars :app:dependencies --configuration debugUnitTestRuntimeClasspath -q > /dev/null && exit 0
+            echo "Dependency download failed (try $i), waiting before retry"; sleep $((i * 30))
+          done
+          exit 1
 
       - name: Build and test
         shell: bash
