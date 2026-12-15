@@ -94,3 +94,20 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.androidx.room.testing)
 }
+
+// Robolectric normally downloads its Android jar at test time with its own HTTP client, which
+// failed on CI once (network error, not a test failure). Let Gradle fetch it instead (cached,
+// retried) and run Robolectric offline from that copy.
+val robolectricAndroidAll: Configuration by configurations.creating { isTransitive = false }
+dependencies {
+    robolectricAndroidAll("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
+}
+val copyRobolectricJars by tasks.registering(Copy::class) {
+    from(robolectricAndroidAll)
+    into(layout.buildDirectory.dir("robolectric-jars"))
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(copyRobolectricJars)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric-jars").get().asFile.absolutePath)
+}
