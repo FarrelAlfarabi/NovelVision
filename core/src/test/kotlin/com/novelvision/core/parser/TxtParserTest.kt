@@ -39,8 +39,9 @@ class TxtParserChapterTest {
     }
 
     @Test
-    fun `text before the first chapter is kept as an untitled chapter`() {
-        val book = parse("A preface.\n\nChapter 1\n\nStory starts.")
+    fun `a real preface before the first chapter is kept as an untitled chapter`() {
+        val preface = List(80) { "word" }.joinToString(" ") + "."
+        val book = parse("$preface\n\nChapter 1\n\nStory starts.")
         assertEquals(listOf(null, "Chapter 1"), book.chapters.map { it.title })
     }
 }
@@ -109,5 +110,13 @@ class TxtParserCleanupTest {
     fun `scene break markers are kept as a single marker paragraph`() {
         val book = parse("Before.\n\n* * *\n\nAfter.")
         assertEquals(listOf("Before.", SCENE_BREAK, "After."), book.chapters.single().paragraphs)
+    }
+}
+
+class TxtParserFrontMatterTest {
+    @Test
+    fun `a tiny untitled bit before the first chapter is front matter and is dropped`() {
+        val book = TxtParser.parse("[A Book by Someone 1865]\n\nCHAPTER I.\n\nStory.".toByteArray(), "a.txt")
+        assertEquals(listOf<String?>("CHAPTER I."), book.chapters.map { it.title })
     }
 }

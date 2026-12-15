@@ -5,6 +5,7 @@ import com.novelvision.core.model.Chapter
 
 object TxtParser {
     const val MAX_PARAGRAPH_CHARS = Paragraphs.MAX_CHARS
+    private const val FRONT_MATTER_MAX_WORDS = 60
 
     private val blankLines = Regex("\\n\\s*\\n")
     private val numberWords =
@@ -54,6 +55,11 @@ object TxtParser {
             }
         }
         closeChapter()
+        // A few words before the first chapter heading (a title line, a dedication) are front matter.
+        val first = chapters.firstOrNull()
+        if (first != null && first.title == null && chapters.size > 1 &&
+            first.paragraphs.sumOf { it.split(' ').size } < FRONT_MATTER_MAX_WORDS
+        ) chapters.removeAt(0)
         if (chapters.isEmpty()) chapters += Chapter(null, emptyList())
 
         return Book(

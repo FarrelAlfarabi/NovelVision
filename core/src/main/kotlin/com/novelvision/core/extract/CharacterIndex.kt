@@ -19,6 +19,11 @@ data class BookCharacter(
  */
 class CharacterIndex private constructor(val characters: List<BookCharacter>) {
 
+    /** Same cast with the reader's own corrections to looks (name -> looks; blank clears). */
+    fun withLooks(overrides: Map<String, String>): CharacterIndex =
+        if (overrides.isEmpty()) this
+        else CharacterIndex(characters.map { c -> overrides[c.name]?.let { c.copy(looks = it.trim().ifEmpty { null }) } ?: c })
+
     /** Characters named in [text], most mentioned first. */
     fun charactersIn(text: String): List<BookCharacter> =
         characters
