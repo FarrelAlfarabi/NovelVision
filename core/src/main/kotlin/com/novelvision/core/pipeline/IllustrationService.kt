@@ -31,7 +31,8 @@ class IllustrationService(
     private val generator: ImageGenerator,
     private val bookSeed: Long
 ) {
-    suspend fun illustrate(sceneIndex: Int, style: ImageStyle): Outcome {
+    /** [variant] > 0 means the reader asked for a redraw: same prompt, new seed, new picture. */
+    suspend fun illustrate(sceneIndex: Int, style: ImageStyle, variant: Int = 0): Outcome {
         val prompt = book.promptFor(sceneIndex, style)
         if (prompt == null) {
             store.saveFailed(sceneIndex, style.id, "Nothing in this scene to draw.")
@@ -44,7 +45,7 @@ class IllustrationService(
             Claim.Won -> Unit
         }
         return try {
-            val image = generator.generate(ImageRequest(prompt.prompt, WIDTH, HEIGHT, bookSeed))
+            val image = generator.generate(ImageRequest(prompt.prompt, WIDTH, HEIGHT, bookSeed + variant))
             store.saveReady(sceneIndex, style.id, image)
             Outcome.GENERATED
         } catch (e: CancellationException) {

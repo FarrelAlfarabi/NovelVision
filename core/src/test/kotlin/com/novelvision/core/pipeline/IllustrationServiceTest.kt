@@ -90,6 +90,14 @@ class IllustrationServiceTest {
     }
 
     @Test
+    fun `a redraw asks for a different picture of the same scene`() = runTest {
+        val gen = FakeGenerator()
+        val service = IllustrationService(prepared, FakeStore(), gen, bookSeed = 1234)
+        service.illustrate(0, ImageStyle.STORYBOOK, variant = 2)
+        assertEquals(1236L, gen.requests.single().seed)
+    }
+
+    @Test
     fun `pictures are portrait shaped for phones and under one megapixel`() = runTest {
         val gen = FakeGenerator()
         IllustrationService(prepared, FakeStore(), gen, bookSeed = 1).illustrate(0, ImageStyle.STORYBOOK)

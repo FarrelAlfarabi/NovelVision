@@ -16,6 +16,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "NovelVision"
+if (coreOnly) rootProject.buildFileName = "build-core.gradle.kts"
 
 // :core is plain Kotlin (no Android). It holds all the logic and its tests, and builds
 // anywhere Maven Central is reachable. Pass -PcoreOnly to skip the Android app, e.g. in a

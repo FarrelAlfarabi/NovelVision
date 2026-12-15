@@ -88,7 +88,8 @@ object PromptBuilder {
         return BuiltPrompt(prompt, sha256("${style.id}|$prompt"), dropped)
     }
 
-    fun sha256(text: String): String =
-        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+    fun sha256(text: String): String = sha256Bytes(text.toByteArray(Charsets.UTF_8))
+
+    fun sha256Bytes(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }
